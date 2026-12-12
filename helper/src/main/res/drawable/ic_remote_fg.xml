@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 아이콘 그림: 흰 리모컨 (둥근 막대 + 버튼 구멍) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M44,30h20a6,6 0,0 1,6 6v40a6,6 0,0 1,-6 6h-20a6,6 0,0 1,-6 -6v-40a6,6 0,0 1,6 -6z" />
+    <path android:fillColor="#E6007E"
+        android:pathData="M54,36m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0" />
+    <path android:fillColor="#E6007E"
+        android:pathData="M54,52m-7,0a7,7 0,1 1,14 0a7,7 0,1 1,-14 0" />
+    <path android:fillColor="#E6007E" android:pathData="M45,64h6v4h-6zM57,64h6v4h-6zM45,72h6v4h-6zM57,72h6v4h-6z" />
+</vector>

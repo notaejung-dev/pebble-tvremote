@@ -1,0 +1,48 @@
+{
+  "name": "pebble-tvremote",
+  "author": "TAEJUNG NOH",
+  "version": "1.0.0",
+  "keywords": [
+    "pebble-app"
+  ],
+  "private": true,
+  "dependencies": {},
+  "pebble": {
+    "displayName": "TV 리모컨",
+    "uuid": "8d7d504a-568c-41bc-9dae-c800779088da",
+    "sdkVersion": "3",
+    "enableMultiJS": false,
+    "targetPlatforms": [
+      "emery"
+    ],
+    "watchapp": {
+      "watchface": false
+    },
+    "messageKeys": {
+      "CMD": 1,
+      "BTN": 2,
+      "STATUS": 3,
+      "NAME": 4
+    },
+    "companionApp": {
+      "android": {
+        "url": "https://github.com/notaejung-dev/pebble-tvremote/releases/latest",
+        "apps": [
+          {
+            "package": "dev.notaejung.tvremote"
+          }
+        ]
+      }
+    },
+    "resources": {
+      "media": [
+        {
+          "name": "MENU_ICON",
+          "type": "bitmap",
+          "file": "images/menu_icon.png",
+          "menuIcon": true
+        }
+      ]
+    }
+  }
+}

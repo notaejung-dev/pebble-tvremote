@@ -1,0 +1,147 @@
+# TV 리모컨 도우미(폰) 빌드 + 키 표 자동 검사 + 시계 앱 빌드·화면 + 내려받기 올리기
+# (블루투스 리모컨 동작 자체는 가상 폰에 블루투스가 없어서 자동 시험 불가 → 실기로 확인)
+name: Build TV remote helper and watch app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # 결과 브랜치와 내려받기(Release)를 올리기 위해
+
+jobs:
+  helper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.9.2"
+
+      # 길안내 앱과 같은 서명 열쇠 (Secrets 가 없으면 기본 시험용 열쇠로 빌드)
+      - name: Signing key
+        env:
+          SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$SIGNING_KEYSTORE_B64" ]; then
+            echo "$SIGNING_KEYSTORE_B64" | base64 -d > helper/signing.keystore
+          else
+            echo "::warning::SIGNING_KEYSTORE_B64 secret is not set. Building with the default debug key."
+          fi
+
+      # 키 표 검사 + APK 빌드
+      - name: Test and build
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: gradle --no-daemon :helper:testDebugUnitTest :helper:assembleDebug 2>&1 | tee build-log.txt
+
+      - name: Publish results to ci-out branch
+        if: always()
+        run: |
+          mkdir -p /tmp/out
+          cp helper/build/outputs/apk/debug/helper-debug.apk /tmp/out/TvRemoteHelper.apk || true
+          cp -r helper/build/test-results /tmp/out/ 2>/dev/null || true
+          cp build-log.txt /tmp/out/ || true
+          echo "${GITHUB_SHA}" > /tmp/out/commit.txt
+          cd /tmp/out
+          git init -q -b ci-out
+          git config user.name "ci"
+          git config user.email "ci@users.noreply.github.com"
+          git add -A
+          git commit -q -m "CI result ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" ci-out
+
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: apk
+          path: helper/build/outputs/apk/debug/helper-debug.apk
+
+  # 시계 앱 빌드 + 에뮬레이터 화면 (Pebble SDK)
+  watch:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Pebble SDK 설치
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsdl2-2.0-0 libpixman-1-0 libglib2.0-0 xvfb > /dev/null
+          uv tool install pebble-tool
+          yes | pebble sdk install latest
+          pebble --version
+      - name: 빌드 (실제 앱 + 화면 확인용 DEMO 앱)
+        working-directory: watch
+        run: |
+          mkdir -p ../shots
+          pebble build 2>&1 | tee ../shots/build.log
+          cp build/*.pbw ../TvRemote.pbw
+          # DEMO: 셋탑에 연결된 것처럼 보이는 버전 (에뮬레이터에는 폰이 없음)
+          sed -i 's|#include <pebble.h>|#include <pebble.h>\n#define DEMO 1|' src/c/main.c
+          pebble build 2>&1 | tail -5 >> ../shots/build.log
+          cp build/*.pbw ../demo.pbw
+          git checkout src/c/main.c
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pbw
+          path: TvRemote.pbw
+      - name: 에뮬레이터 화면 찍기
+        continue-on-error: true
+        run: |
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1024x768x24 & sleep 2
+          shot() { pebble screenshot --emulator emery --no-open "shots/$1.png" >> shots/emulator.log 2>&1 || echo "screenshot $1 failed" >> shots/emulator.log; }
+          btn() { pebble emu-button --emulator emery click "$1" >> shots/emulator.log 2>&1; sleep "${2:-1}"; }
+          # 1) 실제 앱: 폰이 없어서 '폰 연결 중…' → '폰 도우미 응답 없음'
+          (pebble install --emulator emery --logs TvRemote.pbw > shots/emulator-real.log 2>&1 &)
+          sleep 35
+          shot 01-real-start
+          sleep 12
+          shot 02-real-no-phone
+          # 2) DEMO 앱: 연결된 모습, 버튼 눌렀을 때 강조
+          (pebble install --emulator emery --logs demo.pbw > shots/emulator-demo.log 2>&1 &)
+          sleep 15
+          shot 03-demo-main
+          pebble emu-button --emulator emery click up >> shots/emulator.log 2>&1
+          shot 04-demo-ch-up
+          sleep 1
+          # 가운데 길게 → 메뉴
+          pebble emu-button --emulator emery push select >> shots/emulator.log 2>&1; sleep 1
+          pebble emu-button --emulator emery release select >> shots/emulator.log 2>&1; sleep 1
+          shot 05-menu
+          btn down; shot 06-menu-dpad
+          btn select 2; shot 07-dpad-mode
+      - name: 화면을 ci-watch 브랜치에 올리기
+        if: always()
+        run: |
+          cp TvRemote.pbw shots/ 2>/dev/null || true
+          cd shots
+          git init -q -b ci-watch
+          git config user.name "ci"
+          git config user.email "ci@users.noreply.github.com"
+          git add -A
+          git commit -qm "watch ${GITHUB_SHA::7}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-watch
+
+  # 두 앱이 모두 만들어지면 내려받기 페이지(Release)에 올림
+  publish:
+    needs: [helper, watch]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: art
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp art/apk/helper-debug.apk TvRemoteHelper.apk
+          cp art/pbw/TvRemote.pbw TvRemote.pbw
+          gh release delete latest -y --cleanup-tag -R ${{ github.repository }} || true
+          gh release create latest TvRemoteHelper.apk TvRemote.pbw -R ${{ github.repository }} \
+            --title "TV 리모컨 도우미 + 시계 TV 리모컨 앱 (최신)" --notes "commit ${GITHUB_SHA}"

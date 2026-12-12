@@ -1,0 +1,204 @@
+package dev.notaejung.tvremote
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothHidDevice
+import android.bluetooth.BluetoothHidDeviceAppSdpSettings
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.content.Context
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
+
+/**
+ * 폰을 "블루투스 리모컨(키보드)"으로 보이게 하고, 셋탑에 키 신호를 보내는 부분.
+ * - start(): 블루투스 HID 장치로 등록 (RemoteService 가 켜질 때)
+ * - press(): 키 하나 누르고 떼기. 셋탑과 끊겨 있으면 저장된 셋탑에 먼저 다시 연결
+ */
+@SuppressLint("MissingPermission")   // 권한은 MainActivity 에서 미리 받음
+object HidRemote {
+    const val TAG = "TvRemote"
+    private const val PREFS = "tvremote"
+    private const val PREF_HOST = "host_address"
+
+    // 화면·시계에 보여 줄 상태
+    enum class Status { OFF, NOT_READY, WAITING, CONNECTED }
+
+    @Volatile var status = Status.OFF; private set
+    @Volatile var hostName = ""; private set        // 연결된(또는 저장된) 셋탑 이름
+    @Volatile var lastMessage = ""; private set     // 마지막 동작 기록 (화면 표시용)
+
+    private var appCtx: Context? = null
+    private var proxy: BluetoothHidDevice? = null
+    @Volatile private var host: BluetoothDevice? = null      // 지금 연결된 셋탑
+    private val executor = Executors.newSingleThreadExecutor()
+
+    // 키는 하나씩 차례로 (누르고 떼는 순서가 섞이지 않게)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+
+    // 상태가 바뀌면 알려 줄 곳 (화면, 시계)
+    private val listeners = mutableSetOf<() -> Unit>()
+    fun addListener(l: () -> Unit) { synchronized(listeners) { listeners += l } }
+    fun removeListener(l: () -> Unit) { synchronized(listeners) { listeners -= l } }
+    private fun changed() {
+        val ls = synchronized(listeners) { listeners.toList() }
+        ls.forEach { runCatching { it() } }
+    }
+
+    private fun log(msg: String) {
+        Log.i(TAG, msg)
+        lastMessage = msg
+        changed()
+    }
+
+    // ---- 저장된 셋탑 ----
+    fun savedHost(ctx: Context): String? =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_HOST, null)
+
+    fun saveHost(ctx: Context, address: String) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(PREF_HOST, address).apply()
+    }
+
+    private fun adapter(ctx: Context) =
+        (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+
+    // ---- HID 장치 등록 ----
+
+    // 셋탑이 연결·질문할 때 불리는 곳
+    private val callback = object : BluetoothHidDevice.Callback() {
+        override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
+            if (registered) {
+                status = Status.WAITING
+                log("리모컨으로 등록됨 — 셋탑 연결 기다리는 중")
+                // 전에 연결했던 셋탑이 있으면 이쪽에서 먼저 연결 시도
+                val target = pluggedDevice ?: appCtx?.let { c -> savedHost(c)?.let { adapter(c).getRemoteDevice(it) } }
+                if (target != null) proxy?.connect(target)
+            } else {
+                host = null
+                status = if (proxy != null) Status.NOT_READY else Status.OFF
+                log("리모컨 등록이 풀림")
+            }
+        }
+
+        override fun onConnectionStateChanged(device: BluetoothDevice, state: Int) {
+            when (state) {
+                BluetoothProfile.STATE_CONNECTED -> {
+                    host = device
+                    hostName = device.name ?: device.address
+                    status = Status.CONNECTED
+                    appCtx?.let { saveHost(it, device.address) }   // 다음에 자동으로 다시 연결
+                    log("셋탑 연결됨: $hostName")
+                }
+                BluetoothProfile.STATE_DISCONNECTED -> {
+                    if (host?.address == device.address) host = null
+                    if (status == Status.CONNECTED) status = Status.WAITING
+                    log("셋탑 연결 끊김")
+                }
+            }
+        }
+
+        // 셋탑이 "지금 키 상태 알려 줘" 하고 물으면 "아무 키도 안 눌림"으로 답함
+        override fun onGetReport(device: BluetoothDevice, type: Byte, id: Byte, bufferSize: Int) {
+            val size = if (id.toInt() == KeyMap.REPORT_CONSUMER) 2 else 8
+            proxy?.replyReport(device, type, id, ByteArray(size))
+        }
+    }
+
+    /** 블루투스 HID 장치로 등록 시작 (이미 되어 있으면 아무것도 안 함) */
+    fun start(ctx: Context) {
+        appCtx = ctx.applicationContext
+        if (proxy != null) return
+        val ad = adapter(ctx)
+        if (ad == null || !ad.isEnabled) {
+            status = Status.NOT_READY
+            log("폰 블루투스가 꺼져 있어요")
+            return
+        }
+        status = Status.NOT_READY
+        ad.getProfileProxy(ctx.applicationContext, object : BluetoothProfile.ServiceListener {
+            override fun onServiceConnected(profile: Int, p: BluetoothProfile) {
+                val hid = p as BluetoothHidDevice
+                proxy = hid
+                val sdp = BluetoothHidDeviceAppSdpSettings(
+                    "TV 리모컨", "Pebble TV remote", "notaejung",
+                    BluetoothHidDevice.SUBCLASS1_COMBO, KeyMap.DESCRIPTOR,
+                )
+                val ok = hid.registerApp(sdp, null, null, executor, callback)
+                log(if (ok) "리모컨 등록 요청함" else "리모컨 등록 실패 (이 폰이 HID 장치 기능을 막았을 수 있음)")
+            }
+
+            override fun onServiceDisconnected(profile: Int) {
+                proxy = null
+                host = null
+                status = Status.OFF
+                log("블루투스 HID 기능이 꺼짐")
+            }
+        }, BluetoothProfile.HID_DEVICE)
+    }
+
+    /** 등록 해제 (RemoteService 가 꺼질 때) */
+    fun stop(ctx: Context) {
+        val p = proxy ?: return
+        runCatching { host?.let { p.disconnect(it) } }
+        runCatching { p.unregisterApp() }
+        runCatching { adapter(ctx).closeProfileProxy(BluetoothProfile.HID_DEVICE, p) }
+        proxy = null
+        host = null
+        status = Status.OFF
+        log("리모컨 꺼짐")
+    }
+
+    /** 목록에서 고른 셋탑으로 연결 (저장해 두고 다음부터 자동 연결) */
+    fun connectTo(ctx: Context, address: String) {
+        saveHost(ctx, address)
+        val p = proxy ?: run { log("먼저 '리모컨 켜기'를 누르세요"); return }
+        val dev = adapter(ctx).getRemoteDevice(address)
+        hostName = dev.name ?: address
+        log("연결 시도: $hostName")
+        p.connect(dev)
+    }
+
+    // 끊겨 있으면 저장된 셋탑에 다시 연결하고 최대 4초 기다림
+    private suspend fun ensureHost(): BluetoothDevice? {
+        host?.let { return it }
+        val p = proxy ?: return null
+        val c = appCtx ?: return null
+        val addr = savedHost(c) ?: return null
+        p.connect(adapter(c).getRemoteDevice(addr))
+        repeat(40) {
+            delay(100)
+            host?.let { return it }
+        }
+        return null
+    }
+
+    /** 키 하나 누르고 떼기. 결과는 cb(성공 여부, 메시지)로 알려 줌 */
+    fun press(id: Int, cb: ((Boolean, String) -> Unit)? = null) {
+        val key = KeyMap.of(id) ?: return
+        scope.launch {
+            val p = proxy
+            if (p == null) {
+                log("${key.label}: 리모컨이 꺼져 있음")
+                cb?.invoke(false, "도우미 꺼짐"); return@launch
+            }
+            val h = ensureHost()
+            if (h == null) {
+                log("${key.label}: 셋탑에 연결 안 됨")
+                cb?.invoke(false, "셋탑 연결 안 됨"); return@launch
+            }
+            val ok1 = p.sendReport(h, key.reportId, key.press)
+            delay(40)                                   // 잠깐 눌렀다가
+            val ok2 = p.sendReport(h, key.reportId, key.release)   // 뗌
+            val ok = ok1 && ok2
+            log(if (ok) "${key.label} 보냄" else "${key.label} 보내기 실패")
+            cb?.invoke(ok, key.label)
+        }
+    }
+}
