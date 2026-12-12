@@ -36,6 +36,7 @@ object HidRemote {
 
     private var appCtx: Context? = null
     private var proxy: BluetoothHidDevice? = null
+    @Volatile private var starting = false   // 등록 진행 중 (두 번 등록하지 않게)
     @Volatile private var host: BluetoothDevice? = null      // 지금 연결된 셋탑
     private val executor = Executors.newSingleThreadExecutor()
 
@@ -178,7 +179,7 @@ object HidRemote {
     /** 블루투스 HID 장치로 등록 시작 (이미 되어 있으면 아무것도 안 함) */
     fun start(ctx: Context) {
         appCtx = ctx.applicationContext
-        if (proxy != null) return
+        if (proxy != null || starting) return   // 이미 켜져 있거나 켜는 중
         val ad = adapter(ctx)
         if (ad == null || !ad.isEnabled) {
             status = Status.NOT_READY
@@ -186,9 +187,12 @@ object HidRemote {
             return
         }
         status = Status.NOT_READY
+        starting = true
         ad.getProfileProxy(ctx.applicationContext, object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(profile: Int, p: BluetoothProfile) {
                 val hid = p as BluetoothHidDevice
+                starting = false
+                if (proxy != null) return   // 이미 등록됨
                 proxy = hid
                 val sdp = BluetoothHidDeviceAppSdpSettings(
                     "TV 리모컨", "Pebble TV remote", "notaejung",
@@ -199,6 +203,7 @@ object HidRemote {
             }
 
             override fun onServiceDisconnected(profile: Int) {
+                starting = false
                 proxy = null
                 host = null
                 status = Status.OFF
@@ -214,6 +219,7 @@ object HidRemote {
         runCatching { p.unregisterApp() }
         runCatching { adapter(ctx).closeProfileProxy(BluetoothProfile.HID_DEVICE, p) }
         proxy = null
+        starting = false
         host = null
         status = Status.OFF
         log("리모컨 꺼짐")
