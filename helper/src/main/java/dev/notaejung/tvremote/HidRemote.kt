@@ -52,10 +52,60 @@ object HidRemote {
         ls.forEach { runCatching { it() } }
     }
 
+    // 최근 기록 (시각 + 내용, 최대 20줄) — 연결이 어디서 막히는지 보기 위함
+    private val history = ArrayDeque<String>()
+    fun historyText(): String = synchronized(history) { history.joinToString("\n") }
+
     private fun log(msg: String) {
         Log.i(TAG, msg)
         lastMessage = msg
+        val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date())
+        synchronized(history) {
+            history.addFirst("$t  $msg")
+            while (history.size > 20) history.removeLast()
+        }
         changed()
+    }
+
+    // 연결 상태 번호 → 글
+    private fun stateName(s: Int) = when (s) {
+        BluetoothProfile.STATE_CONNECTED -> "연결됨"
+        BluetoothProfile.STATE_CONNECTING -> "연결 중"
+        BluetoothProfile.STATE_DISCONNECTING -> "끊는 중"
+        else -> "끊김"
+    }
+
+    /**
+     * 블루투스 짝짓기·연결 소식 (RemoteService 가 받아서 넘겨 줌).
+     * 짝짓기가 끝나면 폰이 먼저 셋탑에 리모컨 연결을 검 (셋탑이 연결을 기다리다 포기하는 경우 대비)
+     */
+    fun onBluetoothEvent(ctx: Context, intent: android.content.Intent) {
+        val dev: BluetoothDevice = (if (android.os.Build.VERSION.SDK_INT >= 33)
+            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+        else @Suppress("DEPRECATION") intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)) ?: return
+        val name = runCatching { dev.name }.getOrNull() ?: dev.address
+        when (intent.action) {
+            BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
+                val st = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
+                when (st) {
+                    BluetoothDevice.BOND_BONDING -> log("짝짓기 시작: $name")
+                    BluetoothDevice.BOND_NONE -> log("짝짓기 실패/해제: $name")
+                    BluetoothDevice.BOND_BONDED -> {
+                        log("짝짓기 완료: $name → 1.5초 뒤 폰에서 리모컨 연결 시도")
+                        saveHost(ctx, dev.address)
+                        scope.launch {
+                            delay(1500)
+                            if (host == null) {
+                                val ok = proxy?.connect(dev) ?: false
+                                log(if (ok) "폰에서 연결 요청 보냄" else "폰에서 연결 요청 실패 (리모컨 꺼짐?)")
+                            }
+                        }
+                    }
+                }
+            }
+            BluetoothDevice.ACTION_ACL_CONNECTED -> log("블루투스 접속: $name")
+            BluetoothDevice.ACTION_ACL_DISCONNECTED -> log("블루투스 접속 끊김: $name")
+        }
     }
 
     // ---- 저장된 셋탑 ----
@@ -88,6 +138,9 @@ object HidRemote {
         }
 
         override fun onConnectionStateChanged(device: BluetoothDevice, state: Int) {
+            if (state == BluetoothProfile.STATE_CONNECTING || state == BluetoothProfile.STATE_DISCONNECTING) {
+                log("리모컨 연결 상태: ${stateName(state)} (${device.name ?: device.address})")
+            }
             when (state) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     host = device
@@ -108,6 +161,17 @@ object HidRemote {
         override fun onGetReport(device: BluetoothDevice, type: Byte, id: Byte, bufferSize: Int) {
             val size = if (id.toInt() == KeyMap.REPORT_CONSUMER) 2 else 8
             proxy?.replyReport(device, type, id, ByteArray(size))
+            log("셋탑이 키 상태를 물음 (보고서 $id)")
+        }
+
+        // 셋탑이 통신 방식을 정함 (0=부트 모드, 1=보고서 모드) — 기록만
+        override fun onSetProtocol(device: BluetoothDevice, protocol: Byte) {
+            log("셋탑이 통신 방식 지정: $protocol")
+        }
+
+        // 셋탑 쪽에서 짝짓기를 지움
+        override fun onVirtualCableUnplug(device: BluetoothDevice) {
+            log("셋탑이 연결을 완전히 해제함")
         }
     }
 

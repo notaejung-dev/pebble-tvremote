@@ -5,8 +5,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothDevice
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -34,6 +37,11 @@ class RemoteService : Service() {
     // 상태가 바뀌면 알림 글도 바꿈
     private val onChange: () -> Unit = { updateNotification() }
 
+    // 짝짓기·블루투스 접속 소식 받기 (기록 남기기 + 짝짓기 끝나면 폰에서 연결 시도)
+    private val btReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: Intent) = HidRemote.onBluetoothEvent(c, intent)
+    }
+
     override fun onCreate() {
         super.onCreate()
         val nm = getSystemService(NotificationManager::class.java)
@@ -50,6 +58,14 @@ class RemoteService : Service() {
         HidRemote.addListener(onChange)
         HidRemote.start(this)
         WatchBridge.listenForStatus(this)
+        val filter = IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+        }
+        // 안드로이드 13 이상은 "다른 앱에서 보내는 소식은 안 받음" 표시가 필요 (시스템 소식은 그대로 받음)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(btReceiver, filter, RECEIVER_NOT_EXPORTED)
+        else registerReceiver(btReceiver, filter)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -58,6 +74,7 @@ class RemoteService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(btReceiver) }
         HidRemote.removeListener(onChange)
         HidRemote.stop(this)
         running = false

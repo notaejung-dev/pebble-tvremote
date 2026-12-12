@@ -96,7 +96,8 @@ class MainActivity : Activity() {
         }
         root.addView(grid)
 
-        logView = TextView(this).apply { textSize = 13f; setPadding(0, pad, 0, 0) }
+        // 최근 기록 (길게 눌러 복사 가능)
+        logView = TextView(this).apply { textSize = 13f; setPadding(0, pad, 0, 0); setTextIsSelectable(true) }
         root.addView(logView)
 
         setContentView(ScrollView(this).apply { addView(root) })
@@ -133,7 +134,7 @@ class MainActivity : Activity() {
         val saved = HidRemote.savedHost(this) ?: "없음"
         statusView.text = "권한: $perm\n상태: $st\n저장된 셋탑: $saved"
         toggleBtn.text = if (RemoteService.running) "2. 리모컨 끄기" else "2. 리모컨 켜기"
-        logView.text = "최근: ${HidRemote.lastMessage}"
+        logView.text = "최근 기록 (새 것이 위):\n${HidRemote.historyText()}"
     }
 
     // 폰과 짝지어진 블루투스 기기 목록에서 셋탑 고르기
