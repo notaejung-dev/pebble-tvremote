@@ -2,6 +2,8 @@
 // - 오른쪽 버튼 3개로 U+tv 셋탑을 조작. 신호는 폰 도우미(TV 리모컨 도우미)가 블루투스 리모컨인 척 셋탑에 전달
 // - 채널·볼륨 모드: 위·아래 짧게 = 채널 +/−, 누르고 있으면 볼륨 +/− 반복, 가운데 = 확인, 가운데 길게 = 메뉴
 // - 방향키 모드: 위·아래 = 위·아래, 길게 = 왼쪽·오른쪽(반복), 가운데 = 확인, 뒤로 버튼 = TV 뒤로
+// - 터치 마우스 모드: 화면 끌기 = 커서 이동, 톡 = 왼쪽 클릭, 위·아래 = 스크롤, 가운데 = 클릭,
+//   가운데 길게 = 오른쪽 클릭, 뒤로 = 리모컨 모드로 (폰 도우미가 블루투스 마우스로 전달)
 // - 메뉴: 모드 바꾸기, 홈, 뒤로, 음소거, 재생/정지, 셋탑 메뉴, 전원, 나가기
 #include <pebble.h>
 
@@ -13,7 +15,11 @@ enum { K_CH_UP = 1, K_CH_DOWN, K_VOL_UP, K_VOL_DOWN, K_OK, K_UP, K_DOWN, K_LEFT,
        K_BACK, K_HOME, K_MUTE, K_PLAY, K_MENU, K_POWER };
 enum { ST_OFF = 0, ST_CONNECTED = 1, ST_NOT_CONNECTED = 2, ST_BT = 3, ST_CONNECTING = 9 };
 
-enum { MODE_CH = 0, MODE_DPAD = 1 };
+enum { MODE_CH = 0, MODE_DPAD = 1, MODE_MOUSE = 2 };
+// 마우스 동작 (폰으로는 키 번호 대신 MOUSE 바이트로 보냄): 100번대는 시계 안에서만 쓰는 번호
+enum { A_WHEEL_UP = 101, A_WHEEL_DOWN, A_LCLICK, A_RCLICK };
+// MOUSE 바이트의 클릭 값 (폰 도우미와 같은 약속): 0=없음, 1=왼쪽 클릭, 2=오른쪽 클릭
+enum { M_NONE = 0, M_LEFT = 1, M_RIGHT = 2 };
 enum { ROW_UP = 0, ROW_SELECT = 1, ROW_DOWN = 2, ROW_NONE = -1 };
 
 #define TOP_H 26          // 위쪽 막대 높이
@@ -37,22 +43,44 @@ static int s_repeat_key;              // 누르고 있는 동안 반복할 키
 static int s_hello_tries;
 static bool s_phone_ok;
 
+// ---------- 터치 마우스: 아직 안 보낸 양 (보낼 차례가 오면 한꺼번에 보냄) ----------
+static int s_mdx, s_mdy;     // 커서 이동량 (시계 화면 점 단위, 폰이 키워서 씀)
+static int s_mclick;         // 보낼 클릭 (M_)
+static int s_mwheel;         // 보낼 스크롤 (+ 위, − 아래)
+
+static bool mouse_pending(void) { return s_mdx || s_mdy || s_mclick || s_mwheel; }
+static int clamp127(int v) { return v > 127 ? 127 : (v < -127 ? -127 : v); }
+
 // ---------- 보내기 줄 (한 번에 하나씩 보냄, 0 = 인사) ----------
 #define QMAX 6
 static uint8_t s_q[QMAX];
 static int s_qn;
 static bool s_sending;
 
+// 보낼 것이 있으면 하나 보냄. 키(줄)가 먼저, 그다음 마우스 (보내는 중이면 끝난 뒤 다시 불림)
+// → 손가락을 끄는 동안 쌓인 이동량은 앞 메시지가 끝날 때마다 한꺼번에 나감
 static void pump(void) {
-  if (s_sending || s_qn == 0) return;
+  if (s_sending) return;
+  if (s_qn == 0 && !mouse_pending()) return;
   DictionaryIterator *it;
   if (app_message_outbox_begin(&it) != APP_MSG_OK) return;
-  if (s_q[0] == 0) dict_write_uint8(it, MESSAGE_KEY_CMD, CMD_HELLO);
-  else dict_write_uint8(it, MESSAGE_KEY_BTN, s_q[0]);
+  if (s_qn > 0) {
+    if (s_q[0] == 0) dict_write_uint8(it, MESSAGE_KEY_CMD, CMD_HELLO);
+    else dict_write_uint8(it, MESSAGE_KEY_BTN, s_q[0]);
+    if (app_message_outbox_send() == APP_MSG_OK) {
+      s_sending = true;
+      s_qn--;
+      memmove(s_q, s_q + 1, s_qn);
+    }
+    return;
+  }
+  // 마우스 4바이트: [가로 이동, 세로 이동, 클릭, 스크롤] (각각 −127~127)
+  int dx = clamp127(s_mdx), dy = clamp127(s_mdy), wh = clamp127(s_mwheel);
+  uint8_t buf[4] = { (uint8_t)(int8_t)dx, (uint8_t)(int8_t)dy, (uint8_t)s_mclick, (uint8_t)(int8_t)wh };
+  dict_write_data(it, MESSAGE_KEY_MOUSE, buf, sizeof(buf));
   if (app_message_outbox_send() == APP_MSG_OK) {
     s_sending = true;
-    s_qn--;
-    memmove(s_q, s_q + 1, s_qn);
+    s_mdx -= dx; s_mdy -= dy; s_mwheel -= wh; s_mclick = M_NONE;
   }
 }
 
@@ -72,7 +100,10 @@ static const char *key_label(int k) {
     case K_RIGHT: return "오른쪽";   case K_BACK: return "뒤로";
     case K_HOME: return "홈";        case K_MUTE: return "음소거";
     case K_PLAY: return "재생/정지"; case K_MENU: return "셋탑 메뉴";
-    case K_POWER: return "전원";     default: return "";
+    case K_POWER: return "전원";
+    case A_WHEEL_UP: return "스크롤 위"; case A_WHEEL_DOWN: return "스크롤 아래";
+    case A_LCLICK: return "클릭";    case A_RCLICK: return "오른쪽 클릭";
+    default: return "";
   }
 }
 
@@ -81,13 +112,80 @@ static void flash_end(void *d) { s_flash_timer = NULL; s_flash = ROW_NONE; layer
 // 키 하나 보내고 화면에 잠깐 표시
 static void send_key(int key, int row) {
 #ifndef DEMO
-  enqueue((uint8_t)key);   // DEMO(화면 확인용)에서는 폰이 없으니 보내지 않음
+  // DEMO(화면 확인용)에서는 폰이 없으니 보내지 않음
+  switch (key) {
+    case A_WHEEL_UP: s_mwheel += 1; pump(); break;
+    case A_WHEEL_DOWN: s_mwheel -= 1; pump(); break;
+    case A_LCLICK: s_mclick = M_LEFT; pump(); break;
+    case A_RCLICK: s_mclick = M_RIGHT; pump(); break;
+    default: enqueue((uint8_t)key); break;
+  }
 #endif
   snprintf(s_last, sizeof(s_last), "%s", key_label(key));
   s_flash = row;
   if (s_flash_timer) app_timer_reschedule(s_flash_timer, 250);
   else s_flash_timer = app_timer_register(250, flash_end, NULL);
   if (s_canvas) layer_mark_dirty(s_canvas);
+}
+
+// ---------- 터치 ----------
+
+// 시계에 터치가 있고 켜져 있는지 (설정 → Display → Touch 에서 끌 수 있음)
+static bool touch_ok(void) {
+#if defined(PBL_TOUCH)
+  return touch_service_is_enabled();
+#else
+  return false;
+#endif
+}
+
+#if defined(PBL_TOUCH)
+#define ABS(v) ((v) < 0 ? -(v) : (v))
+static int s_tx, s_ty, s_sx, s_sy;   // 마지막 위치, 처음 닿은 위치
+static bool s_tmoved;                // 이번 터치가 "끌기"인지 (아니면 톡)
+static uint32_t s_tdown_ms;
+
+static uint32_t now_ms(void) {
+  time_t sec; uint16_t ms;
+  time_ms(&sec, &ms);
+  return (uint32_t)sec * 1000 + ms;
+}
+
+// 화면 터치: 끌면 이동량을 모아 보내고, 짧게 톡 치면 왼쪽 클릭
+static void touch_handler(const TouchEvent *e, void *context) {
+  switch (e->type) {
+    case TouchEvent_Touchdown:
+      s_tx = s_sx = e->x; s_ty = s_sy = e->y;
+      s_tmoved = false;
+      s_tdown_ms = now_ms();
+      break;
+    case TouchEvent_PositionUpdate:
+      s_mdx += e->x - s_tx; s_mdy += e->y - s_ty;
+      s_tx = e->x; s_ty = e->y;
+      if (!s_tmoved && ABS(e->x - s_sx) + ABS(e->y - s_sy) > 6) s_tmoved = true;
+      if (s_tmoved) pump();          // 톡 칠 때 손가락 떨림으로 커서가 움직이지 않게, 끌기일 때만 보냄
+      break;
+    case TouchEvent_Liftoff:
+      if (!s_tmoved) {
+        s_mdx = s_mdy = 0;           // 떨림은 버림
+        if (now_ms() - s_tdown_ms < 350) send_key(A_LCLICK, ROW_NONE);
+      } else {
+        pump();
+      }
+      break;
+    default:
+      break;
+  }
+}
+#endif
+
+// 마우스 모드일 때만 터치를 켬 (켜 두면 배터리를 씀)
+static void touch_on(bool on) {
+#if defined(PBL_TOUCH)
+  static bool subscribed;
+  if (on && !subscribed) { touch_service_subscribe(touch_handler, NULL); subscribed = true; }
+  else if (!on && subscribed) { touch_service_unsubscribe(); subscribed = false; }
+#endif
 }
 
 // ---------- 그리기 ----------
@@ -141,7 +239,11 @@ static void canvas_update(Layer *layer, GContext *ctx) {
                      GTextAlignmentRight, NULL);
 
   // 버튼 안내 세 줄
-  if (s_mode == MODE_CH) {
+  if (s_mode == MODE_MOUSE) {
+    draw_row(ctx, b, ROW_UP, "스크롤 위", "길게: 계속");
+    draw_row(ctx, b, ROW_SELECT, "클릭", "길게: 오른쪽 클릭");
+    draw_row(ctx, b, ROW_DOWN, "스크롤 아래", "길게: 계속");
+  } else if (s_mode == MODE_CH) {
     draw_row(ctx, b, ROW_UP, "채널 +", "길게: 볼륨 +");
     draw_row(ctx, b, ROW_SELECT, "확인", "길게: 메뉴");
     draw_row(ctx, b, ROW_DOWN, "채널 -", "길게: 볼륨 -");
@@ -153,9 +255,11 @@ static void canvas_update(Layer *layer, GContext *ctx) {
 
   // 맨 아래: 모드와 마지막 보낸 키
   char foot[48];
-  snprintf(foot, sizeof(foot), "%s%s%s",
-           s_mode == MODE_CH ? "채널·볼륨" : "방향키 · 뒤로=TV",
-           s_last[0] ? " · " : "", s_last);
+  const char *mode_name = s_mode == MODE_CH ? "채널·볼륨"
+                        : s_mode == MODE_DPAD ? "방향키 · 뒤로=TV"
+                        : touch_ok() ? "마우스: 끌기=이동 톡=클릭" : "시계 설정에서 터치를 켜세요";
+  snprintf(foot, sizeof(foot), "%s%s%s", mode_name,
+           (s_last[0] && s_mode != MODE_MOUSE) ? " · " : "", s_mode != MODE_MOUSE ? s_last : "");
   graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(GColorDarkGray, GColorBlack));
   graphics_draw_text(ctx, foot, fonts_get_system_font(FONT_KEY_GOTHIC_14),
                      GRect(4, b.size.h - 18, b.size.w - 8, 18), GTextOverflowModeTrailingEllipsis,
@@ -170,7 +274,8 @@ static void click_config(void *ctx);
 static void repeat_cb(void *d) {
   s_repeat_timer = NULL;
   if (!s_repeat_key) return;
-  if (s_qn < 2) send_key(s_repeat_key, s_repeat_key == K_VOL_UP || s_repeat_key == K_LEFT ? ROW_UP : ROW_DOWN);
+  bool up = s_repeat_key == K_VOL_UP || s_repeat_key == K_LEFT || s_repeat_key == A_WHEEL_UP;
+  if (s_qn < 2) send_key(s_repeat_key, up ? ROW_UP : ROW_DOWN);
   s_repeat_timer = app_timer_register(REPEAT_MS, repeat_cb, NULL);
 }
 
@@ -188,37 +293,41 @@ static void hold_stop(ClickRecognizerRef r, void *ctx) {
 
 // 위: 짧게 = 채널+ / 위
 static void up_click(ClickRecognizerRef r, void *ctx) {
-  send_key(s_mode == MODE_CH ? K_CH_UP : K_UP, ROW_UP);
+  send_key(s_mode == MODE_MOUSE ? A_WHEEL_UP : s_mode == MODE_CH ? K_CH_UP : K_UP, ROW_UP);
 }
 // 위 길게 = 볼륨+ 반복 / 왼쪽 반복
 static void up_long(ClickRecognizerRef r, void *ctx) {
-  hold_start(s_mode == MODE_CH ? K_VOL_UP : K_LEFT, ROW_UP);
+  hold_start(s_mode == MODE_MOUSE ? A_WHEEL_UP : s_mode == MODE_CH ? K_VOL_UP : K_LEFT, ROW_UP);
 }
 // 아래: 짧게 = 채널− / 아래
 static void down_click(ClickRecognizerRef r, void *ctx) {
-  send_key(s_mode == MODE_CH ? K_CH_DOWN : K_DOWN, ROW_DOWN);
+  send_key(s_mode == MODE_MOUSE ? A_WHEEL_DOWN : s_mode == MODE_CH ? K_CH_DOWN : K_DOWN, ROW_DOWN);
 }
 // 아래 길게 = 볼륨− 반복 / 오른쪽 반복
 static void down_long(ClickRecognizerRef r, void *ctx) {
-  hold_start(s_mode == MODE_CH ? K_VOL_DOWN : K_RIGHT, ROW_DOWN);
+  hold_start(s_mode == MODE_MOUSE ? A_WHEEL_DOWN : s_mode == MODE_CH ? K_VOL_DOWN : K_RIGHT, ROW_DOWN);
 }
-// 가운데 짧게 = 확인
+// 가운데 짧게 = 확인 / 마우스 클릭
 static void select_click(ClickRecognizerRef r, void *ctx) {
-  send_key(K_OK, ROW_SELECT);
+  send_key(s_mode == MODE_MOUSE ? A_LCLICK : K_OK, ROW_SELECT);
 }
-// 방향키 모드의 뒤로 버튼 = TV 뒤로
+static void set_mode(int m);
+// 뒤로 버튼: 방향키 모드 = TV 뒤로, 마우스 모드 = 리모컨(채널·볼륨) 모드로 돌아가기
 static void back_click(ClickRecognizerRef r, void *ctx) {
-  send_key(K_BACK, ROW_NONE);
+  if (s_mode == MODE_MOUSE) set_mode(MODE_CH);
+  else send_key(K_BACK, ROW_NONE);
 }
 
 // ---------- 메뉴 (가운데 길게) ----------
 static Window *s_menu_win;
 static SimpleMenuLayer *s_menu;
 static SimpleMenuSection s_menu_section;
-static SimpleMenuItem s_menu_items[9];
+#define MENU_N 10
+static SimpleMenuItem s_menu_items[MENU_N];
 
 static void set_mode(int m) {
   s_mode = m;
+  touch_on(m == MODE_MOUSE);
   window_set_click_config_provider(s_win, click_config);   // 뒤로 버튼 동작이 모드마다 다름
   layer_mark_dirty(s_canvas);
 }
@@ -228,25 +337,25 @@ static void menu_pick(int index, void *ctx) {
   switch (index) {
     case 0: set_mode(MODE_CH); break;
     case 1: set_mode(MODE_DPAD); break;
-    case 2: send_key(K_HOME, ROW_NONE); break;
-    case 3: send_key(K_BACK, ROW_NONE); break;
-    case 4: send_key(K_MUTE, ROW_NONE); break;
-    case 5: send_key(K_PLAY, ROW_NONE); break;
-    case 6: send_key(K_MENU, ROW_NONE); break;
-    case 7: send_key(K_POWER, ROW_NONE); break;
-    case 8: window_stack_pop_all(true); break;   // 앱 나가기
+    case 2: set_mode(MODE_MOUSE); break;
+    case 3: send_key(K_HOME, ROW_NONE); break;
+    case 4: send_key(K_BACK, ROW_NONE); break;
+    case 5: send_key(K_MUTE, ROW_NONE); break;
+    case 6: send_key(K_PLAY, ROW_NONE); break;
+    case 7: send_key(K_MENU, ROW_NONE); break;
+    case 8: send_key(K_POWER, ROW_NONE); break;
+    case 9: window_stack_pop_all(true); break;   // 앱 나가기
   }
 }
 
 static void menu_load(Window *w) {
-  const char *titles[9] = { "채널·볼륨 모드", "방향키 모드", "홈", "뒤로", "음소거",
-                            "재생/일시정지", "셋탑 메뉴", "전원", "나가기" };
-  for (int i = 0; i < 9; i++) {
+  const char *titles[MENU_N] = { "채널·볼륨 모드", "방향키 모드", "터치 마우스 모드", "홈", "뒤로",
+                                 "음소거", "재생/일시정지", "셋탑 메뉴", "전원", "나가기" };
+  for (int i = 0; i < MENU_N; i++) {
     s_menu_items[i] = (SimpleMenuItem){ .title = titles[i], .callback = menu_pick };
   }
-  s_menu_items[s_mode == MODE_CH ? 0 : 1].subtitle = "지금 모드";
-  s_menu_items[s_mode == MODE_CH ? 1 : 0].subtitle = NULL;
-  s_menu_section = (SimpleMenuSection){ .num_items = 9, .items = s_menu_items };
+  s_menu_items[s_mode].subtitle = "지금 모드";   // 모드 번호 = 메뉴 0~2번
+  s_menu_section = (SimpleMenuSection){ .num_items = MENU_N, .items = s_menu_items };
   Layer *root = window_get_root_layer(w);
   s_menu = simple_menu_layer_create(layer_get_bounds(root), w, &s_menu_section, 1, NULL);
   menu_layer_set_highlight_colors(simple_menu_layer_get_menu_layer(s_menu), ACCENT, GColorWhite);
@@ -258,6 +367,7 @@ static void menu_unload(Window *w) {
 }
 
 static void select_long(ClickRecognizerRef r, void *ctx) {
+  if (s_mode == MODE_MOUSE) { send_key(A_RCLICK, ROW_SELECT); return; }   // 마우스 모드: 오른쪽 클릭
   if (!s_menu_win) {
     s_menu_win = window_create();
     window_set_window_handlers(s_menu_win, (WindowHandlers){ .load = menu_load, .unload = menu_unload });
@@ -272,8 +382,8 @@ static void click_config(void *ctx) {
   window_long_click_subscribe(BUTTON_ID_DOWN, LONG_MS, down_long, hold_stop);
   window_single_click_subscribe(BUTTON_ID_SELECT, select_click);
   window_long_click_subscribe(BUTTON_ID_SELECT, LONG_MS, select_long, NULL);
-  // 방향키 모드에서만 뒤로 버튼을 TV 뒤로로 씀 (채널·볼륨 모드에서는 앱 나가기)
-  if (s_mode == MODE_DPAD) window_single_click_subscribe(BUTTON_ID_BACK, back_click);
+  // 방향키·마우스 모드에서만 뒤로 버튼을 가로챔 (채널·볼륨 모드에서는 앱 나가기)
+  if (s_mode != MODE_CH) window_single_click_subscribe(BUTTON_ID_BACK, back_click);
 }
 
 // ---------- 폰과 통신 ----------
@@ -359,6 +469,9 @@ static void init(void) {
   s_status = ST_CONNECTED;
   snprintf(s_name, sizeof(s_name), "U+tv UHD4");
   s_phone_ok = true;
+#if DEMO == 2
+  s_mode = MODE_MOUSE;   // 마우스 모드 화면 확인용
+#endif
 #else
   s_hello_timer = app_timer_register(300, hello_timer_cb, NULL);
   s_phone_timer = app_timer_register(10000, phone_timer_cb, NULL);
@@ -366,6 +479,7 @@ static void init(void) {
 }
 
 static void deinit(void) {
+  touch_on(false);
   if (s_menu_win) window_destroy(s_menu_win);
   window_destroy(s_win);
 }

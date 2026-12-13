@@ -160,7 +160,7 @@ object HidRemote {
 
         // 셋탑이 "지금 키 상태 알려 줘" 하고 물으면 "아무 키도 안 눌림"으로 답함
         override fun onGetReport(device: BluetoothDevice, type: Byte, id: Byte, bufferSize: Int) {
-            val size = if (id.toInt() == KeyMap.REPORT_CONSUMER) 2 else 8
+            val size = when (id.toInt()) { KeyMap.REPORT_CONSUMER -> 2; KeyMap.REPORT_MOUSE -> 4; else -> 8 }
             proxy?.replyReport(device, type, id, ByteArray(size))
             log("셋탑이 키 상태를 물음 (보고서 $id)")
         }
@@ -247,6 +247,48 @@ object HidRemote {
             host?.let { return it }
         }
         return null
+    }
+
+    // 시계 화면 1점 → 커서 몇 점 (시계 화면이 작아서 키움)
+    private const val MOUSE_SPEED = 3
+
+    /**
+     * 시계 터치 마우스 한 묶음 보내기.
+     * - dx, dy: 시계 화면 점 단위 이동량 → MOUSE_SPEED 배로 키우고, 4번에 나눠 12ms 간격으로 보냄
+     *   (시계 메시지가 띄엄띄엄 오므로 한 번에 뛰지 않고 조금이라도 부드럽게 보이게)
+     * - click: 0 없음, 1 왼쪽 클릭, 2 오른쪽 클릭 / wheel: + 위, − 아래
+     */
+    fun mouse(dx: Int, dy: Int, click: Int, wheel: Int) {
+        scope.launch {
+            val p = proxy ?: return@launch
+            val h = ensureHost() ?: run { log("마우스: 연결된 기기 없음"); return@launch }
+            val tx = dx * MOUSE_SPEED
+            val ty = dy * MOUSE_SPEED
+            if (tx != 0 || ty != 0) {
+                val steps = 4
+                var sentX = 0; var sentY = 0
+                for (i in 1..steps) {
+                    val nx = tx * i / steps; val ny = ty * i / steps
+                    var ax = nx - sentX; var ay = ny - sentY
+                    // 한 보고서에 ±127까지만 들어가므로 넘치면 더 쪼갬
+                    while (ax != 0 || ay != 0) {
+                        val cx = ax.coerceIn(-127, 127); val cy = ay.coerceIn(-127, 127)
+                        p.sendReport(h, KeyMap.REPORT_MOUSE, KeyMap.mouseReport(0, cx, cy, 0))
+                        ax -= cx; ay -= cy
+                    }
+                    sentX = nx; sentY = ny
+                    if (i < steps) delay(12)
+                }
+            }
+            if (wheel != 0) p.sendReport(h, KeyMap.REPORT_MOUSE, KeyMap.mouseReport(0, 0, 0, wheel))
+            val btn = when (click) { 1 -> KeyMap.MOUSE_LEFT; 2 -> KeyMap.MOUSE_RIGHT; else -> 0 }
+            if (btn != 0) {
+                p.sendReport(h, KeyMap.REPORT_MOUSE, KeyMap.mouseReport(btn, 0, 0, 0))   // 누르고
+                delay(30)
+                p.sendReport(h, KeyMap.REPORT_MOUSE, KeyMap.mouseReport(0, 0, 0, 0))     // 뗌
+                log(if (btn == KeyMap.MOUSE_LEFT) "마우스 클릭" else "마우스 오른쪽 클릭")
+            }
+        }
     }
 
     /** 키 하나 누르고 떼기. 결과는 cb(성공 여부, 메시지)로 알려 줌 */

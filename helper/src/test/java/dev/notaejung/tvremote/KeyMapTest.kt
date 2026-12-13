@@ -35,6 +35,12 @@ class KeyMapTest {
         assertEquals(0x28.toByte(), KeyMap.of(KeyMap.OK)!!.press[2])
     }
 
+    @Test fun mouseReportShape() {
+        // [버튼, 가로, 세로, 스크롤], 범위를 넘으면 ±127로 잘림
+        assertArrayEquals(byteArrayOf(1, 5, -3, 0), KeyMap.mouseReport(KeyMap.MOUSE_LEFT, 5, -3, 0))
+        assertArrayEquals(byteArrayOf(0, 127, -127, 1), KeyMap.mouseReport(0, 500, -500, 1))
+    }
+
     @Test fun descriptorIsBalanced() {
         // 묶음 시작(0xA1)과 끝(0xC0)이 짝이 맞는지, 보고서 번호 1·2가 들어 있는지
         val d = KeyMap.DESCRIPTOR.map { it.toInt() and 0xFF }
@@ -49,6 +55,6 @@ class KeyMapTest {
         }
         assertEquals(d.size, i)
         assertEquals(0, depth)
-        assertEquals(listOf(1, 2), ids)
+        assertEquals(listOf(1, 2, 3), ids)
     }
 }

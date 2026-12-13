@@ -86,6 +86,11 @@ jobs:
           pebble build 2>&1 | tail -5 >> ../shots/build.log
           cp build/*.pbw ../demo.pbw
           git checkout src/c/main.c
+          # DEMO 2: 터치 마우스 모드로 시작하는 화면 확인용
+          sed -i 's|#include <pebble.h>|#include <pebble.h>\n#define DEMO 2|' src/c/main.c
+          pebble build 2>&1 | tail -5 >> ../shots/build.log
+          cp build/*.pbw ../demo-mouse.pbw
+          git checkout src/c/main.c
       - uses: actions/upload-artifact@v4
         with:
           name: pbw
@@ -103,7 +108,11 @@ jobs:
           shot 01-real-start
           sleep 12
           shot 02-real-no-phone
-          # 2) DEMO 앱: 연결된 모습, 버튼 눌렀을 때 강조
+          # 2) 마우스 모드 화면
+          (pebble install --emulator emery --logs demo-mouse.pbw > shots/emulator-mouse.log 2>&1 &)
+          sleep 15
+          shot 03a-demo-mouse
+          # 3) DEMO 앱: 연결된 모습, 버튼 눌렀을 때 강조
           (pebble install --emulator emery --logs demo.pbw > shots/emulator-demo.log 2>&1 &)
           sleep 15
           shot 03-demo-main

@@ -13,6 +13,17 @@ package dev.notaejung.tvremote
 object KeyMap {
     const val REPORT_KEYBOARD = 1
     const val REPORT_CONSUMER = 2
+    const val REPORT_MOUSE = 3      // 마우스: 4바이트 [버튼, 가로 이동, 세로 이동, 스크롤]
+
+    // 마우스 버튼 비트
+    const val MOUSE_LEFT = 1
+    const val MOUSE_RIGHT = 2
+
+    /** 마우스 보고서 4바이트 만들기 (이동·스크롤은 −127~127로 잘림) */
+    fun mouseReport(buttons: Int, dx: Int, dy: Int, wheel: Int): ByteArray {
+        fun c(v: Int) = v.coerceIn(-127, 127).toByte()
+        return byteArrayOf(buttons.toByte(), c(dx), c(dy), c(wheel))
+    }
 
     // 시계↔폰 약속 키 번호
     const val CH_UP = 1
@@ -66,7 +77,8 @@ object KeyMap {
 
     /**
      * 셋탑에 알려 줄 "나는 이런 신호를 보내는 장치" 설명서 (HID 보고서 설명자).
-     * 보고서 1번 = 표준 키보드(조합키 8개 + 키 6개), 보고서 2번 = 소비자 제어 키 하나(16비트)
+     * 보고서 1번 = 표준 키보드(조합키 8개 + 키 6개), 보고서 2번 = 소비자 제어 키 하나(16비트),
+     * 보고서 3번 = 마우스(버튼 3개 + 가로·세로 이동 + 스크롤, 상대 이동)
      */
     val DESCRIPTOR: ByteArray = intArrayOf(
         // --- 보고서 1번: 키보드 ---
@@ -106,6 +118,35 @@ object KeyMap {
         0x75, 0x10,       //   Report Size 16
         0x95, 0x01,       //   Report Count 1
         0x81, 0x00,       //   Input (Data, Array)
+        0xC0,             // End Collection
+        // --- 보고서 3번: 마우스 ---
+        0x05, 0x01,       // Usage Page (Generic Desktop)
+        0x09, 0x02,       // Usage (Mouse)
+        0xA1, 0x01,       // Collection (Application)
+        0x85, 0x03,       //   Report ID 3
+        0x09, 0x01,       //   Usage (Pointer)
+        0xA1, 0x00,       //   Collection (Physical)
+        0x05, 0x09,       //     Usage Page (Button)
+        0x19, 0x01,       //     Usage Minimum (1)
+        0x29, 0x03,       //     Usage Maximum (3)
+        0x15, 0x00,       //     Logical Minimum 0
+        0x25, 0x01,       //     Logical Maximum 1
+        0x95, 0x03,       //     Report Count 3
+        0x75, 0x01,       //     Report Size 1   → 버튼 3비트
+        0x81, 0x02,       //     Input (Data, Var, Abs)
+        0x95, 0x01,       //     Report Count 1
+        0x75, 0x05,       //     Report Size 5   → 나머지 5비트 채움
+        0x81, 0x01,       //     Input (Const)
+        0x05, 0x01,       //     Usage Page (Generic Desktop)
+        0x09, 0x30,       //     Usage (X)
+        0x09, 0x31,       //     Usage (Y)
+        0x09, 0x38,       //     Usage (Wheel)
+        0x15, 0x81,       //     Logical Minimum −127
+        0x25, 0x7F,       //     Logical Maximum 127
+        0x75, 0x08,       //     Report Size 8
+        0x95, 0x03,       //     Report Count 3  → 가로·세로·스크롤 각 1바이트
+        0x81, 0x06,       //     Input (Data, Var, Rel)
+        0xC0,             //   End Collection
         0xC0,             // End Collection
     ).map { it.toByte() }.toByteArray()
 }

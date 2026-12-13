@@ -10,6 +10,7 @@ import java.util.UUID
  * 시계 "TV 리모컨" 앱에서 오는 메시지를 받는 서비스.
  *  - CMD 1(인사): 시계 앱이 막 열림 → 지금 상태를 보내 줌
  *  - BTN n: 버튼을 누름 → 셋탑에 키 n 보냄 (실패하면 이유를 시계에 알림)
+ *  - MOUSE: 터치 마우스 이동·클릭·스크롤 → 블루투스 마우스 신호로 보냄
  */
 class RemotePebbleService : BasePebbleListenerService() {
 
@@ -17,6 +18,14 @@ class RemotePebbleService : BasePebbleListenerService() {
     private fun num(data: PebbleDictionary, key: UInt): Int? =
         (data[key]?.value as? Number)?.toInt()
             ?: data[key]?.value?.toString()?.toIntOrNull()
+
+    // 바이트 값 꺼내기
+    @OptIn(ExperimentalUnsignedTypes::class)
+    private fun bytes(data: PebbleDictionary, key: UInt): ByteArray? = when (val v = data[key]?.value) {
+        is ByteArray -> v
+        is UByteArray -> v.asByteArray()
+        else -> null
+    }
 
     override suspend fun onMessageReceived(
         watchappUUID: UUID,
@@ -32,6 +41,11 @@ class RemotePebbleService : BasePebbleListenerService() {
         WatchBridge.listenForStatus(ctx)
 
         if (num(data, 1u) == 1) WatchBridge.sendStatus(ctx, force = true)   // 인사
+
+        // MOUSE(5): 4바이트 [가로 이동, 세로 이동, 클릭, 스크롤] (부호 있는 바이트)
+        bytes(data, 5u)?.takeIf { it.size >= 4 }?.let { b ->
+            HidRemote.mouse(b[0].toInt(), b[1].toInt(), b[2].toInt(), b[3].toInt())
+        }
 
         num(data, 2u)?.let { id ->
             HidRemote.press(id) { ok, msg ->

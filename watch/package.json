@@ -1,7 +1,7 @@
 {
   "name": "pebble-tvremote",
   "author": "TAEJUNG NOH",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "keywords": [
     "pebble-app"
   ],
@@ -22,7 +22,8 @@
       "CMD": 1,
       "BTN": 2,
       "STATUS": 3,
-      "NAME": 4
+      "NAME": 4,
+      "MOUSE": 5
     },
     "companionApp": {
       "android": {
