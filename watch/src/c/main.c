@@ -223,8 +223,43 @@ static void draw_row(GContext *ctx, GRect b, int row, const char *big, const cha
   if (p) { gpath_draw_filled(ctx, p); gpath_destroy(p); }
 }
 
+// 마우스 모드 화면: 위 막대에 "MOUSE", 나머지는 터치패드처럼 격자무늬
+#define GRID 20   // 격자 간격 (점)
+static void draw_mouse_view(GContext *ctx, GRect b) {
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_fill_rect(ctx, b, 0, GCornerNone);
+
+  // 격자: 연회색 가로·세로 줄
+  graphics_context_set_stroke_color(ctx, PBL_IF_COLOR_ELSE(GColorLightGray, GColorBlack));
+  for (int x = GRID; x < b.size.w; x += GRID) {
+    graphics_draw_line(ctx, GPoint(x, TOP_H), GPoint(x, b.size.h - 1));
+  }
+  for (int y = TOP_H + GRID; y < b.size.h; y += GRID) {
+    graphics_draw_line(ctx, GPoint(0, y), GPoint(b.size.w - 1, y));
+  }
+
+  // 위 막대: 연결되면 자주색, 아니면 회색 + 가운데 "MOUSE"
+  graphics_context_set_fill_color(ctx, s_status == ST_CONNECTED ? ACCENT : GColorDarkGray);
+  graphics_fill_rect(ctx, GRect(0, 0, b.size.w, TOP_H), 0, GCornerNone);
+  graphics_context_set_text_color(ctx, GColorWhite);
+  graphics_draw_text(ctx, "MOUSE", fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+                     GRect(0, 1, b.size.w, 22), GTextOverflowModeTrailingEllipsis,
+                     GTextAlignmentCenter, NULL);
+
+  // 시계 터치가 꺼져 있으면 가운데에 안내 (없으면 만져도 왜 반응이 없는지 알 수 없음)
+  if (!touch_ok()) {
+    GRect box = GRect(10, b.size.h / 2 - 30, b.size.w - 20, 60);
+    graphics_context_set_fill_color(ctx, GColorWhite);
+    graphics_fill_rect(ctx, box, 8, GCornersAll);
+    graphics_context_set_text_color(ctx, GColorBlack);
+    graphics_draw_text(ctx, "시계 설정에서\n터치를 켜세요", fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
+                       box, GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+  }
+}
+
 static void canvas_update(Layer *layer, GContext *ctx) {
   GRect b = layer_get_bounds(layer);
+  if (s_mode == MODE_MOUSE) { draw_mouse_view(ctx, b); return; }
   graphics_context_set_fill_color(ctx, GColorWhite);
   graphics_fill_rect(ctx, b, 0, GCornerNone);
 
@@ -239,11 +274,7 @@ static void canvas_update(Layer *layer, GContext *ctx) {
                      GTextAlignmentRight, NULL);
 
   // 버튼 안내 세 줄
-  if (s_mode == MODE_MOUSE) {
-    draw_row(ctx, b, ROW_UP, "스크롤 위", "길게: 계속");
-    draw_row(ctx, b, ROW_SELECT, "클릭", "길게: 오른쪽 클릭");
-    draw_row(ctx, b, ROW_DOWN, "스크롤 아래", "길게: 계속");
-  } else if (s_mode == MODE_CH) {
+  if (s_mode == MODE_CH) {
     draw_row(ctx, b, ROW_UP, "채널 +", "길게: 볼륨 +");
     draw_row(ctx, b, ROW_SELECT, "확인", "길게: 메뉴");
     draw_row(ctx, b, ROW_DOWN, "채널 -", "길게: 볼륨 -");
@@ -255,11 +286,9 @@ static void canvas_update(Layer *layer, GContext *ctx) {
 
   // 맨 아래: 모드와 마지막 보낸 키
   char foot[48];
-  const char *mode_name = s_mode == MODE_CH ? "채널·볼륨"
-                        : s_mode == MODE_DPAD ? "방향키 · 뒤로=TV"
-                        : touch_ok() ? "마우스: 끌기=이동 톡=클릭" : "시계 설정에서 터치를 켜세요";
-  snprintf(foot, sizeof(foot), "%s%s%s", mode_name,
-           (s_last[0] && s_mode != MODE_MOUSE) ? " · " : "", s_mode != MODE_MOUSE ? s_last : "");
+  snprintf(foot, sizeof(foot), "%s%s%s",
+           s_mode == MODE_CH ? "채널·볼륨" : "방향키 · 뒤로=TV",
+           s_last[0] ? " · " : "", s_last);
   graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(GColorDarkGray, GColorBlack));
   graphics_draw_text(ctx, foot, fonts_get_system_font(FONT_KEY_GOTHIC_14),
                      GRect(4, b.size.h - 18, b.size.w - 8, 18), GTextOverflowModeTrailingEllipsis,
