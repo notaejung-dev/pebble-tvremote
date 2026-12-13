@@ -1,0 +1,61 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :helper:preBuild UP-TO-DATE
+> Task :helper:preDebugBuild UP-TO-DATE
+> Task :helper:generateDebugResources
+> Task :helper:packageDebugResources
+> Task :helper:processDebugNavigationResources
+> Task :helper:javaPreCompileDebug
+> Task :helper:mapDebugSourceSetPaths
+> Task :helper:checkDebugAarMetadata
+> Task :helper:parseDebugLocalResources
+> Task :helper:compileDebugNavigationResources
+> Task :helper:generateDebugRFile
+> Task :helper:mergeDebugResources
+> Task :helper:createDebugCompatibleScreenManifests
+> Task :helper:extractDeepLinksDebug
+> Task :helper:processDebugMainManifest
+> Task :helper:processDebugManifest
+> Task :helper:preDebugUnitTestBuild UP-TO-DATE
+> Task :helper:javaPreCompileDebugUnitTest
+> Task :helper:processDebugManifestForPackage
+> Task :helper:mergeDebugNativeDebugMetadata NO-SOURCE
+> Task :helper:generateDebugAssets UP-TO-DATE
+> Task :helper:mergeDebugAssets
+> Task :helper:compressDebugAssets
+> Task :helper:processDebugResources
+> Task :helper:generateDebugGlobalSynthetics
+> Task :helper:desugarDebugFileDependencies
+> Task :helper:checkDebugDuplicateClasses
+> Task :helper:mergeDebugJniLibFolders
+> Task :helper:mergeLibDexDebug
+> Task :helper:validateSigningDebug
+> Task :helper:mergeDebugNativeLibs
+> Task :helper:writeDebugAppMetadata
+> Task :helper:writeDebugSigningConfigVersions
+
+> Task :helper:stripDebugDebugSymbols
+Unable to strip the following libraries, packaging them as they are: libdatastore_shared_counter.so. Run with --info option to learn more.
+
+> Task :helper:mergeExtDexDebug
+> Task :helper:compileDebugKotlin
+> Task :helper:compileDebugJavaWithJavac NO-SOURCE
+> Task :helper:bundleDebugClassesToRuntimeJar
+> Task :helper:bundleDebugClassesToCompileJar
+> Task :helper:compressDebugJavaRes
+> Task :helper:mergeDebugJavaResource
+> Task :helper:dexBuilderDebug
+> Task :helper:mergeProjectDexDebug
+> Task :helper:packageDebug
+> Task :helper:createDebugApkListingFileRedirect
+> Task :helper:assembleDebug
+> Task :helper:compileDebugUnitTestKotlin
+> Task :helper:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :helper:compressDebugUnitTestJavaRes
+> Task :helper:extractDebugUnitTestJavaRes
+> Task :helper:testDebugUnitTest
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_2-1797174388601.json
+
+BUILD SUCCESSFUL in 36s
+43 actionable tasks: 43 executed
+Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.9.2/userguide/configuration_cache_enabling.html
