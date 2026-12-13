@@ -108,10 +108,6 @@ jobs:
           shot 01-real-start
           sleep 12
           shot 02-real-no-phone
-          # 2) 마우스 모드 화면
-          (pebble install --emulator emery --logs demo-mouse.pbw > shots/emulator-mouse.log 2>&1 &)
-          sleep 15
-          shot 03a-demo-mouse
           # 3) DEMO 앱: 연결된 모습, 버튼 눌렀을 때 강조
           (pebble install --emulator emery --logs demo.pbw > shots/emulator-demo.log 2>&1 &)
           sleep 15
@@ -125,6 +121,10 @@ jobs:
           shot 05-menu
           btn down; shot 06-menu-dpad
           btn select 2; shot 07-dpad-mode
+          # 4) 마우스 모드 화면 (앞 설치가 끝난 뒤 넉넉히 기다렸다가)
+          (pebble install --emulator emery --logs demo-mouse.pbw > shots/emulator-mouse.log 2>&1 &)
+          sleep 25
+          shot 08-demo-mouse
       - name: 화면을 ci-watch 브랜치에 올리기
         if: always()
         run: |
