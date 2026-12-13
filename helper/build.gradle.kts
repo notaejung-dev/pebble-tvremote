@@ -11,8 +11,8 @@ android {
         applicationId = "dev.notaejung.tvremote"
         minSdk = 28          // 안드로이드 9 이상 (폰을 블루투스 리모컨으로 쓰는 기능이 9부터 있음)
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5"
+        versionCode = 6
+        versionName = "0.6"
     }
 
     // 서명: 길안내 앱과 같은 열쇠(GitHub Secrets)를 쓰면 새 버전을 덮어 설치할 수 있음

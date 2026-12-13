@@ -4,7 +4,7 @@
 // - 방향키 모드: 위·아래 = 위·아래, 길게 = 왼쪽·오른쪽(반복), 가운데 = 확인, 뒤로 버튼 = TV 뒤로
 // - 터치 마우스 모드: 화면 끌기 = 커서 이동, 톡 = 왼쪽 클릭, 위·아래 = 스크롤, 가운데 = 클릭,
 //   가운데 길게 = 오른쪽 클릭, 뒤로 = 리모컨 모드로 (폰 도우미가 블루투스 마우스로 전달)
-// - 메뉴: 모드 바꾸기, 홈, 뒤로, 음소거, 재생/정지, 셋탑 메뉴, 전원, 나가기
+// - 메뉴: 모드 바꾸기, 커서 배속(1~3배, 시계에 저장), 홈, 뒤로, 음소거, 재생/정지, 셋탑 메뉴, 전원, 나가기
 #include <pebble.h>
 
 // ---- 폰과 주고받는 약속 (폰 도우미 KeyMap.kt·WatchBridge.kt 와 같아야 함) ----
@@ -47,6 +47,26 @@ static bool s_phone_ok;
 static int s_mdx, s_mdy;     // 커서 이동량 (시계 화면 점 단위, 폰이 키워서 씀)
 static int s_mclick;         // 보낼 클릭 (M_)
 static int s_mwheel;         // 보낼 스크롤 (+ 위, − 아래)
+
+// 커서 배속 (10 = 1배, 25 = 2.5배). 시계에 저장해 두고 앱을 다시 켜도 유지
+#define PKEY_SPEED 1
+static const int SPEEDS[] = { 10, 15, 20, 25, 30 };
+#define SPEED_N 5
+static int s_speed = 25;
+static int s_remx, s_remy;   // 배속 계산하고 남은 나머지 (버리지 않고 다음 이동에 더함)
+
+// 시계 화면에서 움직인 양에 배속을 곱해 보낼 이동량에 더함
+static void add_move(int dx, int dy) {
+  int sx = dx * s_speed + s_remx, sy = dy * s_speed + s_remy;
+  s_mdx += sx / 10; s_remx = sx % 10;
+  s_mdy += sy / 10; s_remy = sy % 10;
+}
+
+// "2.5배" 같은 글
+static void speed_text(char *buf, size_t n) {
+  if (s_speed % 10) snprintf(buf, n, "%d.%d배", s_speed / 10, s_speed % 10);
+  else snprintf(buf, n, "%d배", s_speed / 10);
+}
 
 static bool mouse_pending(void) { return s_mdx || s_mdy || s_mclick || s_mwheel; }
 static int clamp127(int v) { return v > 127 ? 127 : (v < -127 ? -127 : v); }
@@ -160,7 +180,7 @@ static void touch_handler(const TouchEvent *e, void *context) {
       s_tdown_ms = now_ms();
       break;
     case TouchEvent_PositionUpdate:
-      s_mdx += e->x - s_tx; s_mdy += e->y - s_ty;
+      add_move(e->x - s_tx, e->y - s_ty);   // 배속을 곱해서 모음
       s_tx = e->x; s_ty = e->y;
       if (!s_tmoved && ABS(e->x - s_sx) + ABS(e->y - s_sy) > 6) s_tmoved = true;
       if (s_tmoved) pump();          // 톡 칠 때 손가락 떨림으로 커서가 움직이지 않게, 끌기일 때만 보냄
@@ -168,6 +188,7 @@ static void touch_handler(const TouchEvent *e, void *context) {
     case TouchEvent_Liftoff:
       if (!s_tmoved) {
         s_mdx = s_mdy = 0;           // 떨림은 버림
+        s_remx = s_remy = 0;
         if (now_ms() - s_tdown_ms < 350) send_key(A_LCLICK, ROW_NONE);
       } else {
         pump();
@@ -351,7 +372,8 @@ static void back_click(ClickRecognizerRef r, void *ctx) {
 static Window *s_menu_win;
 static SimpleMenuLayer *s_menu;
 static SimpleMenuSection s_menu_section;
-#define MENU_N 10
+#define MENU_N 11
+static char s_speed_sub[12];   // 메뉴에 보이는 "2.5배"
 static SimpleMenuItem s_menu_items[MENU_N];
 
 static void set_mode(int m) {
@@ -362,28 +384,41 @@ static void set_mode(int m) {
 }
 
 static void menu_pick(int index, void *ctx) {
+  if (index == 3) {
+    // 커서 배속: 누를 때마다 다음 값으로, 메뉴는 그대로 열어 둠
+    int i = 0;
+    while (i < SPEED_N && SPEEDS[i] != s_speed) i++;
+    s_speed = SPEEDS[(i + 1) % SPEED_N];
+    persist_write_int(PKEY_SPEED, s_speed);
+    s_remx = s_remy = 0;
+    speed_text(s_speed_sub, sizeof(s_speed_sub));
+    layer_mark_dirty(simple_menu_layer_get_layer(s_menu));
+    return;
+  }
   window_stack_remove(s_menu_win, true);
   switch (index) {
     case 0: set_mode(MODE_CH); break;
     case 1: set_mode(MODE_DPAD); break;
     case 2: set_mode(MODE_MOUSE); break;
-    case 3: send_key(K_HOME, ROW_NONE); break;
-    case 4: send_key(K_BACK, ROW_NONE); break;
-    case 5: send_key(K_MUTE, ROW_NONE); break;
-    case 6: send_key(K_PLAY, ROW_NONE); break;
-    case 7: send_key(K_MENU, ROW_NONE); break;
-    case 8: send_key(K_POWER, ROW_NONE); break;
-    case 9: window_stack_pop_all(true); break;   // 앱 나가기
+    case 4: send_key(K_HOME, ROW_NONE); break;
+    case 5: send_key(K_BACK, ROW_NONE); break;
+    case 6: send_key(K_MUTE, ROW_NONE); break;
+    case 7: send_key(K_PLAY, ROW_NONE); break;
+    case 8: send_key(K_MENU, ROW_NONE); break;
+    case 9: send_key(K_POWER, ROW_NONE); break;
+    case 10: window_stack_pop_all(true); break;   // 앱 나가기
   }
 }
 
 static void menu_load(Window *w) {
-  const char *titles[MENU_N] = { "채널·볼륨 모드", "방향키 모드", "터치 마우스 모드", "홈", "뒤로",
-                                 "음소거", "재생/일시정지", "셋탑 메뉴", "전원", "나가기" };
+  const char *titles[MENU_N] = { "채널·볼륨 모드", "방향키 모드", "터치 마우스 모드", "커서 배속",
+                                 "홈", "뒤로", "음소거", "재생/일시정지", "셋탑 메뉴", "전원", "나가기" };
   for (int i = 0; i < MENU_N; i++) {
     s_menu_items[i] = (SimpleMenuItem){ .title = titles[i], .callback = menu_pick };
   }
   s_menu_items[s_mode].subtitle = "지금 모드";   // 모드 번호 = 메뉴 0~2번
+  speed_text(s_speed_sub, sizeof(s_speed_sub));
+  s_menu_items[3].subtitle = s_speed_sub;        // 커서 배속: 누를 때마다 바뀜
   s_menu_section = (SimpleMenuSection){ .num_items = MENU_N, .items = s_menu_items };
   Layer *root = window_get_root_layer(w);
   s_menu = simple_menu_layer_create(layer_get_bounds(root), w, &s_menu_section, 1, NULL);
@@ -488,6 +523,12 @@ static void init(void) {
   app_message_register_outbox_sent(outbox_sent);
   app_message_register_outbox_failed(outbox_failed);
   app_message_open(128, 64);
+
+  // 저장된 커서 배속 (없거나 이상한 값이면 2.5배)
+  if (persist_exists(PKEY_SPEED)) {
+    int v = persist_read_int(PKEY_SPEED);
+    for (int i = 0; i < SPEED_N; i++) if (SPEEDS[i] == v) s_speed = v;
+  }
 
   s_win = window_create();
   window_set_window_handlers(s_win, (WindowHandlers){ .load = win_load, .unload = win_unload });

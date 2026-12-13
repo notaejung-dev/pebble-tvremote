@@ -249,15 +249,10 @@ object HidRemote {
         return null
     }
 
-    // 시계 화면 1점 → 커서 2.5점 (시계 화면이 작아서 키움). 정수로 계산하려고 ×5 ÷2
-    private const val SPEED_NUM = 5
-    private const val SPEED_DEN = 2
-    private var remX = 0   // 나누고 남은 나머지 (버리지 않고 다음 이동에 더함)
-    private var remY = 0
 
     /**
      * 시계 터치 마우스 한 묶음 보내기.
-     * - dx, dy: 시계 화면 점 단위 이동량 → 2.5배로 키우고, 4번에 나눠 12ms 간격으로 보냄
+     * - dx, dy: 커서 이동량 (배속은 시계 앱 메뉴에서 정하고 시계가 곱해서 보냄) → 4번에 나눠 12ms 간격으로 보냄
      *   (시계 메시지가 띄엄띄엄 오므로 한 번에 뛰지 않고 조금이라도 부드럽게 보이게)
      * - click: 0 없음, 1 왼쪽 클릭, 2 오른쪽 클릭 / wheel: + 위, − 아래
      */
@@ -265,12 +260,8 @@ object HidRemote {
         scope.launch {
             val p = proxy ?: return@launch
             val h = ensureHost() ?: run { log("마우스: 연결된 기기 없음"); return@launch }
-            val sx = dx * SPEED_NUM + remX
-            val sy = dy * SPEED_NUM + remY
-            val tx = sx / SPEED_DEN
-            val ty = sy / SPEED_DEN
-            remX = sx - tx * SPEED_DEN
-            remY = sy - ty * SPEED_DEN
+            val tx = dx
+            val ty = dy
             if (tx != 0 || ty != 0) {
                 val steps = 4
                 var sentX = 0; var sentY = 0
